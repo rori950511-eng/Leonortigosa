@@ -1,0 +1,458 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Registro de Asistencia QR v2</title>
+    <!-- Carga de Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Biblioteca para escanear QR -->
+    <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+    <style>
+        /* Estilos para el "beep" visual */
+        @keyframes flash-success {
+            0% { background-color: #22c55e; } /* green-500 */
+            100% { background-color: transparent; }
+        }
+        @keyframes flash-warning {
+            0% { background-color: #f59e0b; } /* amber-500 */
+            100% { background-color: transparent; }
+        }
+        @keyframes flash-error {
+            0% { background-color: #ef4444; } /* red-500 */
+            100% { background-color: transparent; }
+        }
+        .flash-success { animation: flash-success 0.3s ease-out; }
+        .flash-warning { animation: flash-warning 0.3s ease-out; }
+        .flash-error { animation: flash-error 0.3s ease-out; }
+
+        #qr-reader_dashboard_section_csr button {
+            background-color: #3b82f6; /* blue-500 */
+            color: white;
+            padding: 8px 12px;
+            border-radius: 8px;
+            margin-top: 10px;
+        }
+        /* Estilos para el Modal */
+        .modal {
+            transition: opacity 0.25s ease;
+        }
+        .modal-content {
+            transition: transform 0.25s ease;
+        }
+    </style>
+</head>
+<body class="bg-gray-100 font-sans min-h-screen">
+
+    <div class="container mx-auto max-w-2xl p-4">
+        <h1 class="text-3xl font-bold text-center text-blue-700 mb-6">Registrador de Asistencia QR</h1>
+
+        <!-- 1. Sección de Configuración -->
+        <div class="bg-white p-6 rounded-lg shadow-md mb-6">
+            <h2 class="text-xl font-semibold mb-3">1. Configuración</h2>
+            <label for="cutoff-time" class="block text-sm font-medium text-gray-700">Hora Límite (para retardos):</label>
+            <input type="time" id="cutoff-time" value="08:00" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
+            <p class="mt-2 text-xs text-gray-500">Formato de QR esperado: `Grupo;ID_Alumno` (ej: `SEC-A;1001`)</p>
+        </div>
+
+        <!-- 2. Sección de Escáner -->
+        <div class="bg-white p-6 rounded-lg shadow-md mb-6">
+            <h2 class="text-xl font-semibold mb-3">2. Escanear QR</h2>
+            <button id="start-scan-btn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-4 rounded-lg transition duration-200">
+                Iniciar Escáner
+            </button>
+            <div id="qr-reader" class="mt-4 w-full rounded-lg overflow-hidden"></div>
+            <div id="scan-result" class="mt-4 text-center font-medium text-lg h-6"></div>
+        </div>
+
+        <!-- 3. Sección de Registros -->
+        <div class="bg-white p-6 rounded-lg shadow-md">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-xl font-semibold">3. Registros de Hoy</h2>
+                <button id="export-csv-btn" class="bg-green-600 hover:bg-green-700 text-white font-bold py-2 px-4 rounded-lg text-sm transition duration-200">
+                    Exportar Historial
+                </button>
+            </div>
+            
+            <!-- Filtros -->
+            <div class="mb-4">
+                <label for="group-filter" class="block text-sm font-medium text-gray-700">Filtrar por Grupo:</label>
+                <select id="group-filter" class="mt-1 block w-full rounded-md border-gray-300 shadow-sm focus:border-blue-500 focus:ring-blue-500">
+                    <option value="todos">Todos los Grupos</option>
+                    <!-- Opciones de grupo se agregarán dinámicamente -->
+                </select>
+            </div>
+
+            <p class="text-sm text-gray-500 mb-3">Alumnos escaneados hoy: <span id="student-count" class="font-bold">0</span></p>
+            <div id="attendance-log" class="space-y-3 max-h-96 overflow-y-auto">
+                <!-- Los registros aparecerán aquí -->
+                <p class="text-gray-400 text-center">Aún no hay registros.</p>
+            </div>
+
+            <!-- Botón de Limpieza -->
+            <button id="clear-data-btn" class="w-full mt-6 bg-red-600 hover:bg-red-700 text-white font-bold py-2 px-4 rounded-lg text-sm transition duration-200">
+                Borrar Todo el Historial
+            </button>
+        </div>
+    </div>
+
+    <!-- Modal para Alertas (Retardos y Confirmación) -->
+    <div id="alert-modal" class="modal fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50 opacity-0 pointer-events-none">
+        <div class="modal-content bg-white w-full max-w-md p-6 rounded-lg shadow-lg transform -translate-y-10">
+            <h3 id="modal-title" class="text-2xl font-bold mb-4"></h3>
+            <p id="modal-body" class="text-gray-700 mb-6"></p>
+            <div class="flex justify-end space-x-3">
+                <button id="modal-cancel-btn" class="bg-gray-300 hover:bg-gray-400 text-gray-800 font-semibold py-2 px-4 rounded-lg">Cancelar</button>
+                <button id="modal-confirm-btn" class="font-semibold py-2 px-4 rounded-lg">Confirmar</button>
+            </div>
+        </div>
+    </div>
+
+
+    <script>
+        document.addEventListener("DOMContentLoaded", () => {
+            const startScanBtn = document.getElementById('start-scan-btn');
+            const qrReaderElement = document.getElementById('qr-reader');
+            const scanResultElement = document.getElementById('scan-result');
+            const cutoffTimeInput = document.getElementById('cutoff-time');
+            const attendanceLogElement = document.getElementById('attendance-log');
+            const exportCsvBtn = document.getElementById('export-csv-btn');
+            const studentCountElement = document.getElementById('student-count');
+            const groupFilter = document.getElementById('group-filter');
+            const clearDataBtn = document.getElementById('clear-data-btn');
+
+            // Modal elements
+            const modal = document.getElementById('alert-modal');
+            const modalTitle = document.getElementById('modal-title');
+            const modalBody = document.getElementById('modal-body');
+            const modalConfirmBtn = document.getElementById('modal-confirm-btn');
+            const modalCancelBtn = document.getElementById('modal-cancel-btn');
+
+            let masterAttendanceLog = [];
+            let knownGroups = new Set();
+            let html5QrCode;
+            let modalConfirmCallback = null;
+
+            // --- Funciones del Modal ---
+
+            function showModal(title, body, confirmText = 'OK', cancelText = 'Cerrar', confirmClass = 'bg-blue-600 hover:bg-blue-700 text-white', onConfirm = null) {
+                modalTitle.textContent = title;
+                modalBody.innerHTML = body.replace(/\n/g, '<br>'); // Permitir saltos de línea
+                
+                modalConfirmBtn.textContent = confirmText;
+                modalConfirmBtn.className = `font-semibold py-2 px-4 rounded-lg ${confirmClass}`;
+                
+                if (cancelText) {
+                    modalCancelBtn.textContent = cancelText;
+                    modalCancelBtn.style.display = 'inline-block';
+                } else {
+                    modalCancelBtn.style.display = 'none';
+                }
+
+                modalConfirmCallback = onConfirm;
+                
+                modal.classList.remove('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.remove('-translate-y-10');
+            }
+
+            function hideModal() {
+                modal.classList.add('opacity-0', 'pointer-events-none');
+                modal.querySelector('.modal-content').classList.add('-translate-y-10');
+                modalConfirmCallback = null;
+            }
+
+            modalConfirmBtn.addEventListener('click', () => {
+                if (modalConfirmCallback) {
+                    modalConfirmCallback();
+                }
+                hideModal();
+            });
+            modalCancelBtn.addEventListener('click', hideModal);
+
+
+            // --- Funciones de Datos (LocalStorage) ---
+
+            function saveData() {
+                // Guardar solo datos serializables (timestamp en lugar de Objeto Date)
+                const dataToStore = masterAttendanceLog.map(entry => ({
+                    id: entry.id,
+                    group: entry.group,
+                    timestamp: entry.time.getTime(),
+                    status: entry.status,
+                    date: entry.date
+                }));
+                localStorage.setItem('masterAttendanceLog', JSON.stringify(dataToStore));
+                localStorage.setItem('knownGroups', JSON.stringify(Array.from(knownGroups)));
+            }
+
+            function loadData() {
+                const storedData = JSON.parse(localStorage.getItem('masterAttendanceLog')) || [];
+                masterAttendanceLog = storedData.map(entry => ({
+                    ...entry,
+                    time: new Date(entry.timestamp) // Rehidratar el objeto Date
+                }));
+                
+                const storedGroups = JSON.parse(localStorage.getItem('knownGroups')) || [];
+                knownGroups = new Set(storedGroups);
+                
+                updateGroupFilter();
+                updateAttendanceList();
+            }
+
+            function updateGroupFilter() {
+                // Guardar valor actual
+                const currentFilter = groupFilter.value;
+                
+                // Limpiar (excepto "Todos")
+                while (groupFilter.options.length > 1) {
+                    groupFilter.remove(1);
+                }
+
+                knownGroups.forEach(group => {
+                    const option = document.createElement('option');
+                    option.value = group;
+                    option.textContent = group;
+                    groupFilter.appendChild(option);
+                });
+
+                // Restaurar valor si aún existe
+                if (Array.from(groupFilter.options).some(opt => opt.value === currentFilter)) {
+                    groupFilter.value = currentFilter;
+                }
+            }
+
+
+            // --- Lógica Principal ---
+
+            // Inicializar el escáner
+            html5QrCode = new Html5Qrcode("qr-reader");
+
+            startScanBtn.addEventListener('click', () => {
+                startScanner();
+                startScanBtn.style.display = 'none'; // Ocultar botón después de iniciar
+            });
+
+            function startScanner() {
+                const config = { fps: 10, qrbox: { width: 250, height: 250 } };
+
+                const onScanSuccess = (decodedText, decodedResult) => {
+                    // Limpiar mensajes anteriores
+                    scanResultElement.textContent = '';
+                    document.body.className = 'bg-gray-100 font-sans min-h-screen';
+
+                    const parts = decodedText.split(';');
+                    if (parts.length !== 2) {
+                        scanResultElement.textContent = `QR Inválido. Formato: Grupo;ID`;
+                        scanResultElement.className = "mt-4 text-center font-medium text-lg text-red-600";
+                        document.body.classList.add('flash-error');
+                        return;
+                    }
+
+                    const [group, studentId] = parts;
+                    const now = new Date();
+                    const dateString = now.toISOString().split('T')[0];
+
+                    if (isAlreadyScannedToday(studentId, dateString)) {
+                        scanResultElement.textContent = `¡${studentId} ya fue registrado hoy!`;
+                        scanResultElement.className = "mt-4 text-center font-medium text-lg text-yellow-600";
+                        document.body.classList.add('flash-warning');
+                        return;
+                    }
+
+                    // Nuevo registro
+                    const logEntry = createLogEntry(studentId, group, now);
+                    
+                    masterAttendanceLog.unshift(logEntry); // Añadir al inicio de la lista maestra
+                    
+                    if (!knownGroups.has(group)) {
+                        knownGroups.add(group);
+                        updateGroupFilter();
+                    }
+                    
+                    saveData();
+                    updateAttendanceList();
+                    playBeep();
+
+                    // Mostrar mensaje de éxito
+                    scanResultElement.textContent = `¡Registrado: ${studentId}! (${logEntry.status})`;
+                    scanResultElement.className = "mt-4 text-center font-medium text-lg text-green-600";
+                    document.body.classList.add('flash-success');
+
+                    // Verificar retardos
+                    if (logEntry.status === 'Retardo') {
+                        checkLatenessRecord(studentId);
+                    }
+                };
+
+                html5QrCode.start({ facingMode: "environment" }, config, onScanSuccess)
+                    .catch(err => {
+                        scanResultElement.textContent = `Error al iniciar cámara: ${err}`;
+                        scanResultElement.className = "mt-4 text-center font-medium text-lg text-red-600";
+                        startScanBtn.style.display = 'block';
+                    });
+            }
+
+            function isAlreadyScannedToday(studentId, dateString) {
+                return masterAttendanceLog.some(entry => entry.id === studentId && entry.date === dateString);
+            }
+
+            function createLogEntry(studentId, group, time) {
+                const cutoffTimeValue = cutoffTimeInput.value;
+                const [cutoffHours, cutoffMinutes] = cutoffTimeValue.split(':').map(Number);
+                
+                const cutoffDate = new Date(time);
+                cutoffDate.setHours(cutoffHours, cutoffMinutes, 0, 0); // Establece la hora límite para hoy
+
+                const isLate = time > cutoffDate;
+                const status = isLate ? 'Retardo' : 'A tiempo';
+                const dateString = time.toISOString().split('T')[0];
+
+                return {
+                    id: studentId,
+                    group: group,
+                    time: time,
+                    date: dateString,
+                    status: status
+                };
+            }
+
+            function checkLatenessRecord(studentId) {
+                // Encontrar el inicio de la semana (Lunes)
+                const now = new Date();
+                const dayOfWeek = now.getDay(); // 0=Domingo, 1=Lunes, ...
+                const diff = now.getDate() - dayOfWeek + (dayOfWeek === 0 ? -6 : 1); // Ajuste para que Lunes sea 1
+                const startOfWeek = new Date(now.setDate(diff));
+                startOfWeek.setHours(0, 0, 0, 0);
+
+                // Contar retardos en esta semana
+                const weeklyLateness = masterAttendanceLog.filter(entry => 
+                    entry.id === studentId &&
+                    entry.status === 'Retardo' &&
+                    entry.time >= startOfWeek
+                );
+
+                const latenessCount = weeklyLateness.length;
+
+                if (latenessCount >= 3) {
+                    showModal(
+                        '¡Alerta de Retardos!',
+                        `El alumno <strong class="text-red-700">${studentId}</strong> ha acumulado <strong class="text-red-700">${latenessCount} retardos</strong> esta semana.\n\nAcción sugerida: Suspensión.`,
+                        'Entendido',
+                        null, // Sin botón de cancelar
+                        'bg-red-600 hover:bg-red-700 text-white'
+                    );
+                }
+            }
+
+            function updateAttendanceList() {
+                const selectedGroup = groupFilter.value;
+                const todayString = new Date().toISOString().split('T')[0];
+
+                // Filtrar registros de hoy
+                let todayRecords = masterAttendanceLog.filter(entry => entry.date === todayString);
+
+                // Filtrar por grupo si no es "todos"
+                if (selectedGroup !== 'todos') {
+                    todayRecords = todayRecords.filter(entry => entry.group === selectedGroup);
+                }
+                
+                // Ordenar por hora, más reciente primero
+                todayRecords.sort((a, b) => b.time - a.time);
+
+                studentCountElement.textContent = todayRecords.length;
+                
+                if (todayRecords.length === 0) {
+                    attendanceLogElement.innerHTML = '<p class="text-gray-400 text-center">Aún no hay registros para hoy.</p>';
+                    return;
+                }
+
+                attendanceLogElement.innerHTML = ''; // Limpiar lista
+
+                todayRecords.forEach(entry => {
+                    const timeString = entry.time.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+                    const statusColor = entry.status === 'Retardo' ? 'text-red-600' : 'text-green-600';
+
+                    const entryElement = document.createElement('div');
+                    entryElement.className = 'bg-gray-50 p-4 rounded-lg shadow-sm flex justify-between items-center';
+                    entryElement.innerHTML = `
+                        <div>
+                            <p class="font-bold text-gray-800">${entry.id}</p>
+                            <p class="text-sm text-gray-600">${entry.group} &bull; ${timeString}</p>
+                        </div>
+                        <span class="font-semibold ${statusColor}">${entry.status}</span>
+                    `;
+                    attendanceLogElement.appendChild(entryElement);
+                });
+            }
+
+            function playBeep() {
+                try {
+                    const audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                    const oscillator = audioContext.createOscillator();
+                    oscillator.type = 'sine';
+                    oscillator.frequency.setValueAtTime(880, audioContext.currentTime); // Frecuencia (A5)
+                    oscillator.connect(audioContext.destination);
+                    oscillator.start();
+                    oscillator.stop(audioContext.currentTime + 0.1); // Duración de 100ms
+                } catch (e) {
+                    console.error("No se pudo reproducir el sonido.", e);
+                }
+            }
+
+            // --- Event Listeners ---
+
+            // Actualizar lista cuando cambia el filtro
+            groupFilter.addEventListener('change', updateAttendanceList);
+
+            // Exportar a CSV (Historial Completo)
+            exportCsvBtn.addEventListener('click', () => {
+                if (masterAttendanceLog.length === 0) {
+                    showModal('Exportar CSV', 'No hay registros en el historial para exportar.', 'Cerrar', null, 'bg-blue-600 hover:bg-blue-700 text-white');
+                    return;
+                }
+
+                let csvContent = "data:text/csv;charset=utf-8,";
+                csvContent += "ID Alumno,Grupo,Fecha,Hora,Estado\n"; // Encabezados
+
+                masterAttendanceLog.slice().reverse().forEach(entry => { // Exportar en orden cronológico
+                    const dateString = entry.time.toLocaleDateString('es-MX');
+                    const timeString = entry.time.toLocaleTimeString('es-MX');
+                    const row = [entry.id, entry.group, dateString, timeString, entry.status].join(",");
+                    csvContent += row + "\n";
+                });
+
+                const encodedUri = encodeURI(csvContent);
+                const link = document.createElement("a");
+                link.setAttribute("href", encodedUri);
+                link.setAttribute("download", `asistencia_historial_completo.csv`);
+                document.body.appendChild(link);
+                link.click();
+                document.body.removeChild(link);
+            });
+
+            // Limpiar datos
+            clearDataBtn.addEventListener('click', () => {
+                showModal(
+                    'Confirmar Acción',
+                    '¿Estás seguro de que quieres borrar <strong>TODO</strong> el historial de asistencia?\n\nEsta acción no se puede deshacer.',
+                    'Sí, Borrar Todo',
+                    'Cancelar',
+                    'bg-red-600 hover:bg-red-700 text-white',
+                    () => {
+                        // Esta es la función onConfirm
+                        masterAttendanceLog = [];
+                        knownGroups = new Set();
+                        saveData();
+                        loadData(); // Recarga la UI
+                        showModal('Historial Borrado', 'Todos los datos han sido eliminados.', 'Entendido', null, 'bg-blue-600 hover:bg-blue-700 text-white');
+                    }
+                );
+            });
+
+            // Cargar datos al iniciar
+            loadData();
+        });
+    </script>
+
+</body>
+</html>
